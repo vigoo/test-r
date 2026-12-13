@@ -1,6 +1,6 @@
 [package]
 name = "test-r"
-version = "3.0.17"
+version = "3.0.18"
 edition = "2024"
 license = "Apache-2.0"
 description = "Test framework for Rust"
@@ -9,7 +9,7 @@ readme = "../README.md"
 
 [dependencies]
 test-r-core = { version = "14.0.0", path = "../test-r-core", default-features = false }
-test-r-macro = { version = "1.4.17", path = "../test-r-macro" }
+test-r-macro = { version = "2.0.0", path = "../test-r-macro" }
 
 ctor = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
