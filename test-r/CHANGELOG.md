@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.17](https://github.com/vigoo/test-r/compare/test-r-v3.0.16...test-r-v3.0.17) - 2026-12-13
+
+### Other
+
+- Add --discover-to planner export and static dependency labels ([#233](https://github.com/vigoo/test-r/pull/233))
+
 ## [3.0.16](https://github.com/vigoo/test-r/compare/test-r-v3.0.15...test-r-v3.0.16) - 2026-11-20
 
 ### Other

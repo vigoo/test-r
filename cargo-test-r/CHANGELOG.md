@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.15](https://github.com/vigoo/test-r/compare/cargo-test-r-v2.2.14...cargo-test-r-v2.2.15) - 2026-12-13
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [2.2.14](https://github.com/vigoo/test-r/compare/cargo-test-r-v2.2.13...cargo-test-r-v2.2.14) - 2026-11-21
 
 ### Other
