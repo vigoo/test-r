@@ -1,6 +1,6 @@
 use crate::args::{Arguments, TimeThreshold};
 use crate::bench::Bencher;
-use crate::execution::{DepWireBytes, TestExecution, TestSuiteExecution};
+use crate::execution::{discovery, DepWireBytes, TestExecution, TestSuiteExecution};
 use crate::internal;
 use crate::internal::{
     generate_tests_sync, get_ensure_time, CapturedOutput, CloneableCodec, DepScope, FailureCause,
@@ -34,6 +34,15 @@ pub fn test_runner() -> ExitCode {
     // returns the correct value for PerWorker dep constructors.
     if let Some(idx) = args.worker_index {
         crate::worker::set_worker_index(idx);
+    }
+    if let Some(destination) = &args.discover_to {
+        // Discovery runs registration and generators, then only plans: no
+        // report files, capture, workers, retries or constructors.
+        if let Err(message) = discovery::check_destination(destination) {
+            return discovery::fail(&message);
+        }
+        let generated = generate_tests_sync(&internal::REGISTERED_TEST_GENERATORS.lock().unwrap());
+        return discovery::discover(destination, "sync", &args, generated);
     }
     // Host-side output capture is installed PER retry attempt (inside
     // the `while remaining_retries > 0` loop below), AFTER

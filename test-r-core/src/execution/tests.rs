@@ -398,6 +398,7 @@ fn registered_cloneable_dep_in(
         hosted_codec: None,
         rpc_factory: None,
         companions: Vec::new(),
+        labels: Vec::new(),
     }
 }
 
@@ -428,6 +429,7 @@ fn registered_perworker_counting_dep(
         hosted_codec: None,
         rpc_factory: None,
         companions: Vec::new(),
+        labels: Vec::new(),
     }
 }
 
@@ -849,6 +851,7 @@ fn async_cloneable_wire_collection_awaits_async_constructor() {
         hosted_codec: None,
         rpc_factory: None,
         companions: Vec::new(),
+        labels: Vec::new(),
     };
     let test = registered_test("t1", vec!["clone_dep".to_string()]);
 
@@ -1036,6 +1039,7 @@ fn registered_hosted_dep_in(
         hosted_codec: Some(codec),
         rpc_factory: None,
         companions: Vec::new(),
+        labels: Vec::new(),
     }
 }
 
@@ -1296,6 +1300,7 @@ fn hosted_no_spawn_workers_uses_worker_side_handle() {
         hosted_codec: Some(codec.clone()),
         rpc_factory: None,
         companions: Vec::new(),
+        labels: Vec::new(),
     };
     let test = registered_test("t1", vec!["hosted_dep".to_string()]);
 
@@ -1608,6 +1613,7 @@ fn async_hosted_descriptor_collection_awaits_async_constructor() {
         hosted_codec: Some(codec),
         rpc_factory: None,
         companions: Vec::new(),
+        labels: Vec::new(),
     };
     let test = registered_test("t1", vec!["hosted_async".to_string()]);
 
@@ -1734,6 +1740,7 @@ fn registered_hosted_rpc_dep(
         hosted_codec: None,
         rpc_factory: Some(factory),
         companions: Vec::new(),
+        labels: Vec::new(),
     }
 }
 

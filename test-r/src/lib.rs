@@ -156,6 +156,40 @@ pub mod core {
         rpc_factory: Option<RpcFactory>,
         companions: Vec<String>,
     ) {
+        register_dependency_constructor_with_labels(
+            name,
+            module_path,
+            cons,
+            dependencies,
+            scope,
+            worker_fn,
+            cloneable_codec,
+            hosted_codec,
+            rpc_factory,
+            companions,
+            &[],
+        )
+    }
+
+    /// Registers a dependency constructor with static key/value `labels`
+    /// declared by `#[test_dep(label("key", "value"))]`. Labels are reported
+    /// by `--discover-to` and never affect planning or construction. All
+    /// other parameters behave exactly as
+    /// [`register_dependency_constructor_with_scope_and_companions`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_dependency_constructor_with_labels(
+        name: &str,
+        module_path: &str,
+        cons: DependencyConstructor,
+        dependencies: Vec<String>,
+        scope: DepScope,
+        worker_fn: Option<WorkerReconstructor>,
+        cloneable_codec: Option<CloneableCodec>,
+        hosted_codec: Option<CloneableCodec>,
+        rpc_factory: Option<RpcFactory>,
+        companions: Vec<String>,
+        labels: &[(&str, &str)],
+    ) {
         let (crate_name, module_path) = split_module_path(module_path);
 
         internal::REGISTERED_DEPENDENCY_CONSTRUCTORS
@@ -173,6 +207,10 @@ pub mod core {
                 hosted_codec,
                 rpc_factory,
                 companions,
+                labels: labels
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), value.to_string()))
+                    .collect(),
             });
     }
 

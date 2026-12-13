@@ -1617,6 +1617,10 @@ pub struct RegisteredDependency {
     /// resolver would panic. Pairing the two as companions guarantees
     /// the Hosted half is retained whenever either half is needed.
     pub companions: Vec<String>,
+    /// Static key/value labels declared with
+    /// `#[test_dep(label("key", "value"))]`. Labels never affect planning
+    /// or construction; only `--discover-to` reports them.
+    pub labels: Vec<(String, String)>,
 }
 
 impl RegisteredDependency {
@@ -1642,6 +1646,7 @@ impl RegisteredDependency {
             hosted_codec: None,
             rpc_factory: None,
             companions: Vec::new(),
+            labels: Vec::new(),
         }
     }
 }

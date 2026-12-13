@@ -144,6 +144,29 @@ mod inner {
 }
 ```
 
+## Dependency labels
+A dependency can carry static key/value labels with one or more `label("key", "value")` entries:
+
+```rust
+#[test_dep(tagged_as = "gc", label("example.wasm", "guest_gc"), label("example.kind", "guest"))]
+fn guest_gc() -> Guest {
+    Guest::load("guest_gc.wasm")
+}
+```
+
+Labels only appear in [dependency discovery](../core_features/running_tests.md#discovering-dependencies) reports. They never change which dependencies are kept or how they are constructed. Both arguments must be string literals and each key may appear once. Literals passed into a `macro_rules!` macro as `literal`, `expr` or `tt` fragments work too, so a fixture macro can label a dependency with the same name it uses to build a path:
+
+```rust
+macro_rules! guest {
+    ($ctor:ident, $tag:tt, $wasm:literal) => {
+        #[test_dep(tagged_as = $tag, label("example.wasm", $wasm))]
+        fn $ctor() -> Guest {
+            Guest::load(concat!($wasm, ".wasm"))
+        }
+    };
+}
+```
+
 ## Dependency matrix
 `test-r` combines the above described **dependency tagging** feature with its [generated tests feature](./dynamic_test_generation.md) to provide an easy way to test a matrix of configurations, represented by different values of test dependencies.
 

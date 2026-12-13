@@ -315,8 +315,19 @@ pub fn test_dep(attr: TokenStream, item: TokenStream) -> TokenStream {
             return TokenStream::from(Error::from(e).write_errors());
         }
     };
+    // Repeatable `label("key", "value")` entries are parsed apart from the
+    // other, single-valued arguments.
+    let (label_args, attr_args): (Vec<NestedMeta>, Vec<NestedMeta>) = attr_args
+        .into_iter()
+        .partition(|arg| matches!(arg, NestedMeta::Meta(meta) if meta.path().is_ident("label")));
 
     let args = match TestDepArgs::from_list(&attr_args) {
+        Ok(v) => v,
+        Err(e) => {
+            return TokenStream::from(e.write_errors());
+        }
+    };
+    let labels = match label_tokens(&label_args) {
         Ok(v) => v,
         Err(e) => {
             return TokenStream::from(e.write_errors());
@@ -355,7 +366,7 @@ pub fn test_dep(attr: TokenStream, item: TokenStream) -> TokenStream {
                  (saw `scope = {declared_scope:?}`)."
             );
         }
-        return expand_hosted_both_dep(&args, ast, trait_path);
+        return expand_hosted_both_dep(&args, ast, trait_path, labels);
     }
 
     // Keep a copy of the *user-declared* scope before worker-view translation
@@ -676,7 +687,7 @@ pub fn test_dep(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let register_call = if is_async {
         quote! {
-              test_r::core::register_dependency_constructor_with_scope(
+              test_r::core::register_dependency_constructor_with_labels(
                   #dep_name_str,
                   module_path!(),
                   test_r::core::DependencyConstructor::Async(std::sync::Arc::new(|__test_r_deps_arg| Box::pin(async move {
@@ -688,11 +699,13 @@ pub fn test_dep(attr: TokenStream, item: TokenStream) -> TokenStream {
                  #codec_expr,
                  #hosted_codec_field_expr,
                  #rpc_factory_expr,
+                 Vec::new(),
+                 #labels,
               );
         }
     } else {
         quote! {
-            test_r::core::register_dependency_constructor_with_scope(
+            test_r::core::register_dependency_constructor_with_labels(
                 #dep_name_str,
                 module_path!(),
                 test_r::core::DependencyConstructor::Sync(std::sync::Arc::new(|__test_r_deps_arg| #ctor_call_sync)),
@@ -702,6 +715,8 @@ pub fn test_dep(attr: TokenStream, item: TokenStream) -> TokenStream {
                 #codec_expr,
                 #hosted_codec_field_expr,
                 #rpc_factory_expr,
+                Vec::new(),
+                #labels,
             );
         }
     };
@@ -847,7 +862,12 @@ pub fn test_dep(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// cross-cutting logic inside the user trait's method bodies (which
 /// run on the owner type itself), or stay with `worker = rpc(Trait)`
 /// if owner sharing with parent-side consumers isn't needed.
-fn expand_hosted_both_dep(args: &TestDepArgs, mut ast: ItemFn, trait_path: &Path) -> TokenStream {
+fn expand_hosted_both_dep(
+    args: &TestDepArgs,
+    mut ast: ItemFn,
+    trait_path: &Path,
+    labels: proc_macro2::TokenStream,
+) -> TokenStream {
     let ctor_name = ast.sig.ident.clone();
 
     let dep_type = match &ast.sig.output {
@@ -1173,7 +1193,7 @@ fn expand_hosted_both_dep(args: &TestDepArgs, mut ast: ItemFn, trait_path: &Path
             // shared `HostedBothShared` cache before the sync
             // HostedRpc-view resolver runs, and the resolver would
             // panic with a `Poll::Pending` diagnostic.
-            test_r::core::register_dependency_constructor_with_scope_and_companions(
+            test_r::core::register_dependency_constructor_with_labels(
                 #owner_dep_name,
                 module_path!(),
                 #hosted_view_ctor_tokens,
@@ -1184,6 +1204,7 @@ fn expand_hosted_both_dep(args: &TestDepArgs, mut ast: ItemFn, trait_path: &Path
                 Some(test_r::core::__test_r_make_hosted_both_codec()),
                 None,
                 vec![#stub_dep_name.to_string()],
+                #labels,
             );
 
             // HostedRpc-view registration. Tests parameterise on
@@ -1194,7 +1215,7 @@ fn expand_hosted_both_dep(args: &TestDepArgs, mut ast: ItemFn, trait_path: &Path
             // exact same owner the descriptor was derived from, and
             // (b) build worker-side stubs via the user's
             // `HostedRpcDep::build_stub`.
-            test_r::core::register_dependency_constructor_with_scope_and_companions(
+            test_r::core::register_dependency_constructor_with_labels(
                 #stub_dep_name,
                 module_path!(),
                 #hosted_rpc_view_ctor_tokens,
@@ -1205,6 +1226,7 @@ fn expand_hosted_both_dep(args: &TestDepArgs, mut ast: ItemFn, trait_path: &Path
                 None,
                 Some(test_r::core::__test_r_make_hosted_both_rpc_factory::<#dep_ty, #stub_ty>()),
                 vec![#owner_dep_name.to_string()],
+                #labels,
             );
         }
 
@@ -1610,6 +1632,65 @@ struct TestDepArgs {
     /// emitted as `WorkerReconstructor::Async`.
     #[darling(default)]
     async_worker: bool,
+}
+
+/// One `label("key", "value")` entry of `#[test_dep]`. Both arguments must be
+/// string literals; literals forwarded through `macro_rules!` fragments such
+/// as `$name:literal` or `$name:expr` are accepted because syn looks through
+/// their invisible groups.
+#[derive(Debug, Clone)]
+struct DepLabel {
+    key: LitStr,
+    value: LitStr,
+}
+
+impl darling::FromMeta for DepLabel {
+    fn from_meta(item: &syn::Meta) -> darling::Result<Self> {
+        const USAGE: &str = "`label` expects `label(\"key\", \"value\")` with two string literals";
+        let syn::Meta::List(list) = item else {
+            return Err(darling::Error::custom(USAGE).with_span(item));
+        };
+        let args = list
+            .parse_args_with(Punctuated::<LitStr, Token![,]>::parse_terminated)
+            .map_err(|_| darling::Error::custom(USAGE).with_span(item))?;
+        let mut args = args.into_iter();
+        match (args.next(), args.next(), args.next()) {
+            (Some(key), Some(value), None) => {
+                if key.value().is_empty() {
+                    return Err(
+                        darling::Error::custom("`label` key must not be empty").with_span(&key)
+                    );
+                }
+                Ok(DepLabel { key, value })
+            }
+            _ => Err(darling::Error::custom(USAGE).with_span(item)),
+        }
+    }
+}
+
+/// Parses and validates `#[test_dep]` labels and renders them as the
+/// `&[(&str, &str)]` argument of `register_dependency_constructor_with_labels`.
+fn label_tokens(label_args: &[NestedMeta]) -> Result<proc_macro2::TokenStream, darling::Error> {
+    let labels = label_args
+        .iter()
+        .map(DepLabel::from_nested_meta)
+        .collect::<darling::Result<Vec<_>>>()?;
+    let mut seen = std::collections::HashSet::new();
+    for label in &labels {
+        if !seen.insert(label.key.value()) {
+            return Err(darling::Error::custom(format!(
+                "duplicate `label` key `{}` on #[test_dep]",
+                label.key.value()
+            ))
+            .with_span(&label.key));
+        }
+    }
+    let pairs = labels.iter().map(|label| {
+        let key = label.key.value();
+        let value = label.value.value();
+        quote! { (#key, #value) }
+    });
+    Ok(quote! { &[#(#pairs),*] })
 }
 
 struct DefineMatrixDimension {

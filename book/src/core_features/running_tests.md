@@ -91,6 +91,43 @@ Listing applies the same name, tag, and skip filters as running tests. For examp
 cargo test ':tag:expensive' -- --list
 ```
 
+## Discovering dependencies
+`--discover-to PATH` writes the selected tests and the dependencies the planner would keep for them to a JSON file, then exits. It does not construct dependencies or run tests, and it writes nothing to standard output, so a test generator's own output never mixes with the report:
+
+```sh
+cargo test --test integration -- --discover-to "$PWD/target/discovery.json" ':tag:backend_gc'
+```
+
+Discovery accepts the same name, tag, `--exact`, `--skip`, `--test`/`--bench`, `--include-ignored` and `--exclude-should-panic` selection as a run. It rejects `--list`, `--ignored`, `--format`, `--quiet`, `--logfile`, `--flaky-run` and `--retry-failed`. `PATH` must be absolute, because Cargo runs the test binary in the package directory, and it must not exist yet. The report is written to a temporary sibling and published only when complete, so a failed discovery never leaves a partial or stale report at `PATH`. Use a new path for each discovery.
+
+Discovery still runs dependency registration and every test generator, including generators of tests the filters exclude. Generators may do arbitrary work, so only discover with a test binary you trust.
+
+The report is a `test-r-discovery` document, version 1:
+
+```json
+{
+  "format": "test-r-discovery",
+  "version": 1,
+  "harness": { "framework": "test-r", "core_version": "13.0.1", "runtime": "tokio", "executable": "/abs/path/to/test-binary" },
+  "selection": { "filters": [":tag:backend_gc"], "skip": [], "exact": false, "kind": "all", "include_ignored": false, "exclude_should_panic": false },
+  "cases": [
+    { "name": "matrix::matrix::matrix_gc", "kind": "test", "tags": ["backend_gc"], "ignored": false, "direct": [1] }
+  ],
+  "retained": [
+    { "id": 0, "crate": "my_tests", "module": "", "name": "base", "scope": "shared", "inputs": [], "companions": [], "labels": {} },
+    { "id": 1, "crate": "my_tests", "module": "", "name": "guest_gc", "scope": "shared", "inputs": [0], "companions": [], "labels": { "example.wasm": "guest_gc" } }
+  ]
+}
+```
+
+- `cases` lists every selected test by the name filters and `--exact` match, sorted by name. `ignored` is the test's own `#[ignore]` state; `selection.include_ignored` says whether this invocation would run it.
+- `direct` holds the ids of the dependencies a test declares, resolved to the nearest definition visible from the test's module. `[]` means the test needs none. `null` means the test does not declare its needs, which happens for dynamically generated tests registered without a dependency list; the planner then keeps every dependency of its enclosing modules.
+- `retained` is the whole set of dependencies the planner keeps for the selection, sorted by crate, module and name. Ids are local to one report. It can contain more than the union of `direct`: constructor inputs and companions of the dependencies tests use, and the setup kept for a test whose needs are unknown. A captured run skips the setup of an ignored test, but `--nocapture` runs construct it, so it stays in `retained`. When nothing is selected, `retained` is empty.
+- `inputs` are a dependency's constructor arguments, resolved from the module that defines it. `companions` are dependencies kept together with it without being constructor arguments, such as the two halves of a `worker = both(...)` dependency.
+- `labels` are the static [dependency labels](../advanced_features/dependency_injection.md#dependency-labels). Discovery never records dependency values, constructor arguments, or the environment.
+
+Discovery fails with a non-zero exit code and no report when a test or constructor names a dependency that no kept definition provides, or when two dependencies or two selected tests share one identity.
+
 ## Test output
 There are various options controlling the **output** of the test runner. See the [test output chapter](/core_features/test_output.md) for more details.
 
