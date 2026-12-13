@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-17d5d466.js";
+            window.path_to_searchindex_js = "searchindex-21425ca9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-e23b0b45.js"></script>
@@ -429,6 +429,35 @@ It is also possible to run <strong>only the ignored tests</strong> with the <cod
 <p>Listing applies the same name, tag, and skip filters as running tests. For example, to verify which tests have a tag without running them:</p>
 <pre><code class="language-sh">cargo test ':tag:expensive' -- --list
 </code></pre>
+<h2 id="discovering-dependencies"><a class="header" href="#discovering-dependencies">Discovering dependencies</a></h2>
+<p><code>--discover-to PATH</code> writes the selected tests and the dependencies the planner would keep for them to a JSON file, then exits. It does not construct dependencies or run tests, and it writes nothing to standard output, so a test generator’s own output never mixes with the report:</p>
+<pre><code class="language-sh">cargo test --test integration -- --discover-to "$PWD/target/discovery.json" ':tag:backend_gc'
+</code></pre>
+<p>Discovery accepts the same name, tag, <code>--exact</code>, <code>--skip</code>, <code>--test</code>/<code>--bench</code>, <code>--include-ignored</code> and <code>--exclude-should-panic</code> selection as a run. It rejects <code>--list</code>, <code>--ignored</code>, <code>--format</code>, <code>--quiet</code>, <code>--logfile</code>, <code>--flaky-run</code> and <code>--retry-failed</code>. <code>PATH</code> must be absolute, because Cargo runs the test binary in the package directory, and it must not exist yet. The report is written to a temporary sibling and published only when complete, so a failed discovery never leaves a partial or stale report at <code>PATH</code>. Use a new path for each discovery.</p>
+<p>Discovery still runs dependency registration and every test generator, including generators of tests the filters exclude. Generators may do arbitrary work, so only discover with a test binary you trust.</p>
+<p>The report is a <code>test-r-discovery</code> document, version 1:</p>
+<pre><code class="language-json">{
+  "format": "test-r-discovery",
+  "version": 1,
+  "harness": { "framework": "test-r", "core_version": "13.0.1", "runtime": "tokio", "executable": "/abs/path/to/test-binary" },
+  "selection": { "filters": [":tag:backend_gc"], "skip": [], "exact": false, "kind": "all", "include_ignored": false, "exclude_should_panic": false },
+  "cases": [
+    { "name": "matrix::matrix::matrix_gc", "kind": "test", "tags": ["backend_gc"], "ignored": false, "direct": [1] }
+  ],
+  "retained": [
+    { "id": 0, "crate": "my_tests", "module": "", "name": "base", "scope": "shared", "inputs": [], "companions": [], "labels": {} },
+    { "id": 1, "crate": "my_tests", "module": "", "name": "guest_gc", "scope": "shared", "inputs": [0], "companions": [], "labels": { "example.wasm": "guest_gc" } }
+  ]
+}
+</code></pre>
+<ul>
+<li><code>cases</code> lists every selected test by the name filters and <code>--exact</code> match, sorted by name. <code>ignored</code> is the test’s own <code>#[ignore]</code> state; <code>selection.include_ignored</code> says whether this invocation would run it.</li>
+<li><code>direct</code> holds the ids of the dependencies a test declares, resolved to the nearest definition visible from the test’s module. <code>[]</code> means the test needs none. <code>null</code> means the test does not declare its needs, which happens for dynamically generated tests registered without a dependency list; the planner then keeps every dependency of its enclosing modules.</li>
+<li><code>retained</code> is the whole set of dependencies the planner keeps for the selection, sorted by crate, module and name. Ids are local to one report. It can contain more than the union of <code>direct</code>: constructor inputs and companions of the dependencies tests use, and the setup kept for a test whose needs are unknown. A captured run skips the setup of an ignored test, but <code>--nocapture</code> runs construct it, so it stays in <code>retained</code>. When nothing is selected, <code>retained</code> is empty.</li>
+<li><code>inputs</code> are a dependency’s constructor arguments, resolved from the module that defines it. <code>companions</code> are dependencies kept together with it without being constructor arguments, such as the two halves of a <code>worker = both(...)</code> dependency.</li>
+<li><code>labels</code> are the static <a href="#dependency-labels">dependency labels</a>. Discovery never records dependency values, constructor arguments, or the environment.</li>
+</ul>
+<p>Discovery fails with a non-zero exit code and no report when a test or constructor names a dependency that no kept definition provides, or when two dependencies or two selected tests share one identity.</p>
 <h2 id="test-output"><a class="header" href="#test-output">Test output</a></h2>
 <p>There are various options controlling the <strong>output</strong> of the test runner. See the <a href="/core_features/test_output.html">test output chapter</a> for more details.</p>
 <h2 id="debugging"><a class="header" href="#debugging">Debugging</a></h2>
@@ -923,6 +952,27 @@ fn derived_dependency(#[tagged_as("tag1")] shared: &amp;SharedDependency) -&gt; 
     
     inherit_test_dep!(#[tagged_as("tag1")] SharedDependency);
     inherit_test_dep!(#[tagged_as("tag2")] SharedDependency);
+}
+<span class="boring">}</span></code></pre>
+<h2 id="dependency-labels"><a class="header" href="#dependency-labels">Dependency labels</a></h2>
+<p>A dependency can carry static key/value labels with one or more <code>label("key", "value")</code> entries:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>#[test_dep(tagged_as = "gc", label("example.wasm", "guest_gc"), label("example.kind", "guest"))]
+fn guest_gc() -&gt; Guest {
+    Guest::load("guest_gc.wasm")
+}
+<span class="boring">}</span></code></pre>
+<p>Labels only appear in <a href="#discovering-dependencies">dependency discovery</a> reports. They never change which dependencies are kept or how they are constructed. Both arguments must be string literals and each key may appear once. Literals passed into a <code>macro_rules!</code> macro as <code>literal</code>, <code>expr</code> or <code>tt</code> fragments work too, so a fixture macro can label a dependency with the same name it uses to build a path:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>macro_rules! guest {
+    ($ctor:ident, $tag:tt, $wasm:literal) =&gt; {
+        #[test_dep(tagged_as = $tag, label("example.wasm", $wasm))]
+        fn $ctor() -&gt; Guest {
+            Guest::load(concat!($wasm, ".wasm"))
+        }
+    };
 }
 <span class="boring">}</span></code></pre>
 <h2 id="dependency-matrix"><a class="header" href="#dependency-matrix">Dependency matrix</a></h2>

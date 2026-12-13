@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-17d5d466.js";
+            window.path_to_searchindex_js = "../searchindex-21425ca9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-e23b0b45.js"></script>
@@ -299,6 +299,27 @@ fn derived_dependency(#[tagged_as("tag1")] shared: &amp;SharedDependency) -&gt; 
     
     inherit_test_dep!(#[tagged_as("tag1")] SharedDependency);
     inherit_test_dep!(#[tagged_as("tag2")] SharedDependency);
+}
+<span class="boring">}</span></code></pre>
+<h2 id="dependency-labels"><a class="header" href="#dependency-labels">Dependency labels</a></h2>
+<p>A dependency can carry static key/value labels with one or more <code>label("key", "value")</code> entries:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>#[test_dep(tagged_as = "gc", label("example.wasm", "guest_gc"), label("example.kind", "guest"))]
+fn guest_gc() -&gt; Guest {
+    Guest::load("guest_gc.wasm")
+}
+<span class="boring">}</span></code></pre>
+<p>Labels only appear in <a href="../core_features/running_tests.html#discovering-dependencies">dependency discovery</a> reports. They never change which dependencies are kept or how they are constructed. Both arguments must be string literals and each key may appear once. Literals passed into a <code>macro_rules!</code> macro as <code>literal</code>, <code>expr</code> or <code>tt</code> fragments work too, so a fixture macro can label a dependency with the same name it uses to build a path:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>macro_rules! guest {
+    ($ctor:ident, $tag:tt, $wasm:literal) =&gt; {
+        #[test_dep(tagged_as = $tag, label("example.wasm", $wasm))]
+        fn $ctor() -&gt; Guest {
+            Guest::load(concat!($wasm, ".wasm"))
+        }
+    };
 }
 <span class="boring">}</span></code></pre>
 <h2 id="dependency-matrix"><a class="header" href="#dependency-matrix">Dependency matrix</a></h2>
