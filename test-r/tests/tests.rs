@@ -730,6 +730,67 @@ mod cargo_tests {
 
     #[test]
     #[serial]
+    fn invalid_dependency_labels_fail_at_compile_time() {
+        let root = std::env::current_dir().unwrap();
+        let fixture = std::env::temp_dir().join(format!("test-r-labels-{}", std::process::id()));
+        std::fs::create_dir_all(fixture.join("src")).unwrap();
+        std::fs::copy(
+            root.parent().unwrap().join("Cargo.lock"),
+            fixture.join("Cargo.lock"),
+        )
+        .unwrap();
+        std::fs::write(
+            fixture.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"dependency-label-check\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+                 [workspace]\n[dependencies]\ntest-r = {{ path = {:?}, default-features = false }}\n",
+                root
+            ),
+        )
+        .unwrap();
+
+        let cases = [
+            ("valid", r#"label("k", "1"), label("j", "")"#, None),
+            (
+                "duplicate",
+                r#"label("k", "1"), label("k", "2")"#,
+                Some("duplicate `label` key `k`"),
+            ),
+            ("empty_key", r#"label("", "1")"#, Some("must not be empty")),
+            ("one_argument", r#"label("k")"#, Some("two string literals")),
+            (
+                "not_a_literal",
+                r#"label("k", 1)"#,
+                Some("two string literals"),
+            ),
+            ("name_value", r#"label = "k""#, Some("two string literals")),
+        ];
+        for (name, label, expected_error) in cases {
+            std::fs::write(
+                fixture.join("src/lib.rs"),
+                format!("#![allow(dead_code)]\nstruct A;\n#[test_r::test_dep({label})] fn a() -> A {{ A }}\n"),
+            )
+            .unwrap();
+            let output = std::process::Command::new("cargo")
+                .args(["check", "--tests", "--offline"])
+                .current_dir(&fixture)
+                .env("CARGO_TARGET_DIR", root.parent().unwrap().join("target"))
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            match expected_error {
+                None => assert!(output.status.success(), "{name}: {stderr}"),
+                Some(error) => {
+                    assert!(!output.status.success(), "{name} must not compile");
+                    assert!(stderr.contains(error), "{name}: {stderr}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    #[serial]
     fn worker_retry_reporting_matches_direct_execution() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for tokio in [false, true] {
@@ -1703,5 +1764,396 @@ mod nocapture_no_spawn_workers_tests {
              but the marker `{marker}` appeared {marker_count} time(s) on the \
              test runner's output.\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
+    }
+}
+
+mod discovery_tests {
+    use serde_json::Value;
+    use serial_test::serial;
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    /// Builds the discovery fixture with the sync (`tokio == false`) or the
+    /// Tokio runner and returns its executable.
+    fn fixture(tokio: bool) -> PathBuf {
+        let mut build = Command::new("cargo");
+        build.current_dir(env!("CARGO_MANIFEST_DIR")).args([
+            "test",
+            "--test",
+            "discovery_fixture",
+            "--no-run",
+            "--message-format=json",
+        ]);
+        if !tokio {
+            build.arg("--no-default-features");
+        }
+        let build = build.output().unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        String::from_utf8(build.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+            .expect("discovery fixture executable")
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("test-r-discovery-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn run(executable: &Path, args: &[&str], markers: &Path) -> Output {
+        Command::new(executable)
+            .args(args)
+            .env("DISCOVERY_MARKERS", markers)
+            .output()
+            .unwrap()
+    }
+
+    fn markers(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn with_prefix(markers: &[String], prefix: &str) -> BTreeSet<String> {
+        markers
+            .iter()
+            .filter_map(|marker| marker.strip_prefix(prefix).map(str::to_owned))
+            .collect()
+    }
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    /// Discovers `selection`, checks discovery constructed and ran nothing,
+    /// then runs the same selection for real and checks the report's
+    /// retained constructors and runnable cases match what executed.
+    fn discover_and_compare(
+        executable: &Path,
+        dir: &Path,
+        runtime: &str,
+        selection: &[&str],
+    ) -> Value {
+        let tag = selection.join("_").replace([':', '/'], "_");
+        let report = dir.join(format!("report-{tag}.json"));
+        let discovery_markers = dir.join(format!("discovery-markers-{tag}"));
+        let mut args = vec!["--discover-to", report.to_str().unwrap()];
+        args.extend_from_slice(selection);
+        let output = run(executable, &args, &discovery_markers);
+        assert!(
+            output.status.success(),
+            "discovery of {selection:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let observed = markers(&discovery_markers);
+        assert!(
+            !observed.is_empty() && observed.iter().all(|marker| marker == "generator"),
+            "discovery of {selection:?} may only run generators, observed {observed:?}"
+        );
+        let document: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        assert_eq!(document["format"], "test-r-discovery");
+        assert_eq!(document["version"], 1);
+        assert_eq!(document["harness"]["runtime"], runtime);
+
+        let run_markers = dir.join(format!("run-markers-{tag}"));
+        let output = run(executable, selection, &run_markers);
+        assert!(
+            output.status.success(),
+            "run of {selection:?} failed: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let observed = markers(&run_markers);
+        let retained: BTreeSet<String> = document["retained"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|dep| dep["labels"]["fixture.ctor"].as_str().unwrap().to_owned())
+            .collect();
+        // The planner retains an ignored case's setup. Captured runs skip it
+        // before dispatching to a worker; `--nocapture` runs construct it.
+        let constructed = with_prefix(&observed, "ctor:");
+        if document["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|case| case["ignored"] == true)
+        {
+            assert!(
+                constructed.is_subset(&retained),
+                "constructors run for {selection:?} are not all retained: {constructed:?} vs {retained:?}"
+            );
+        } else {
+            assert_eq!(
+                constructed, retained,
+                "constructors run for {selection:?} differ from the retained set"
+            );
+        }
+        let runnable: BTreeSet<String> = document["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["ignored"] == false)
+            .map(|case| case["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            with_prefix(&observed, "body:"),
+            runnable,
+            "test bodies run for {selection:?} differ from the runnable cases"
+        );
+        document
+    }
+
+    fn case<'a>(document: &'a Value, name: &str) -> &'a Value {
+        document["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("no case {name} in {document:#}"))
+    }
+
+    fn retained<'a>(document: &'a Value, ctor: &str, module: &str) -> &'a Value {
+        document["retained"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|dep| dep["labels"]["fixture.ctor"] == ctor && dep["module"] == module)
+            .unwrap_or_else(|| panic!("no retained {module}::{ctor} in {document:#}"))
+    }
+
+    fn ctor_labels(document: &Value) -> BTreeSet<String> {
+        document["retained"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|dep| dep["labels"]["fixture.ctor"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn case_names(document: &Value) -> Vec<&str> {
+        document["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["name"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    #[serial]
+    fn discovery_matches_constructed_dependencies_in_both_runners() {
+        for (tokio, runtime) in [(false, "sync"), (true, "tokio")] {
+            let executable = fixture(tokio);
+            let dir = scratch(runtime);
+
+            // A matrix case retains only its own backend and the shared base.
+            for selection in [
+                &[":tag:backend_gc"][..],
+                &["matrix::matrix::matrix_gc", "--exact"][..],
+            ] {
+                let document = discover_and_compare(&executable, &dir, runtime, selection);
+                assert_eq!(case_names(&document), ["matrix::matrix::matrix_gc"]);
+                assert_eq!(ctor_labels(&document), set(&["base", "guest_gc"]));
+                let gc = retained(&document, "guest_gc", "");
+                let base = retained(&document, "base", "");
+                assert_eq!(
+                    case(&document, "matrix::matrix::matrix_gc")["direct"],
+                    serde_json::json!([gc["id"]])
+                );
+                assert_eq!(gc["inputs"], serde_json::json!([base["id"]]));
+                assert_eq!(gc["labels"]["fixture.wasm"], "guest_gc");
+                assert_eq!(
+                    case(&document, "matrix::matrix::matrix_gc")["tags"],
+                    serde_json::json!(["backend_gc"])
+                );
+            }
+
+            // Known empty needs, no matches, and an ignored case.
+            let document =
+                discover_and_compare(&executable, &dir, runtime, &["plain::empty", "--exact"]);
+            assert_eq!(
+                case(&document, "plain::empty")["direct"],
+                serde_json::json!([])
+            );
+            assert_eq!(document["retained"], serde_json::json!([]));
+
+            let document = discover_and_compare(&executable, &dir, runtime, &["no_such_test"]);
+            assert_eq!(document["cases"], serde_json::json!([]));
+            assert_eq!(document["retained"], serde_json::json!([]));
+
+            let document =
+                discover_and_compare(&executable, &dir, runtime, &["plain::skipped", "--exact"]);
+            assert_eq!(case(&document, "plain::skipped")["ignored"], true);
+            assert_eq!(ctor_labels(&document), set(&["base", "guest_plain"]));
+            // `literal` and `tt` macro fragments both reach the label.
+            assert_eq!(
+                retained(&document, "guest_plain", "")["labels"],
+                serde_json::json!({
+                    "fixture.ctor": "guest_plain",
+                    "fixture.tag": "plain",
+                    "fixture.wasm": "guest_plain",
+                })
+            );
+            let nocapture_markers = dir.join("skipped-nocapture-markers");
+            let output = run(
+                &executable,
+                &["plain::skipped", "--exact", "--nocapture"],
+                &nocapture_markers,
+            );
+            assert!(output.status.success());
+            let observed = markers(&nocapture_markers);
+            assert_eq!(with_prefix(&observed, "ctor:"), ctor_labels(&document));
+            assert!(with_prefix(&observed, "body:").is_empty());
+
+            // Shadowing resolves at the lexical node; constructor inputs at
+            // the constructor's node.
+            let document = discover_and_compare(&executable, &dir, runtime, &["shadow::"]);
+            let outer = retained(&document, "outer_local", "shadow");
+            let inner = retained(&document, "inner_local", "shadow::inner");
+            let base = retained(&document, "base", "");
+            assert_eq!(outer["name"], inner["name"]);
+            assert_eq!(
+                case(&document, "shadow::outer_uses_local")["direct"],
+                serde_json::json!([outer["id"]])
+            );
+            assert_eq!(
+                case(&document, "shadow::inner::inner_uses_local")["direct"],
+                serde_json::json!([inner["id"]])
+            );
+            assert_eq!(
+                case(&document, "shadow::inner::inner_inherits_base")["direct"],
+                serde_json::json!([base["id"]])
+            );
+            assert_eq!(inner["inputs"], serde_json::json!([base["id"]]));
+
+            let document =
+                discover_and_compare(&executable, &dir, runtime, &["shadow::", "--skip", "inner"]);
+            assert_eq!(case_names(&document), ["shadow::outer_uses_local"]);
+            assert_eq!(ctor_labels(&document), set(&["outer_local"]));
+
+            // A generated case with unknown needs keeps ancestor setup.
+            let document = discover_and_compare(&executable, &dir, runtime, &["generated::"]);
+            assert_eq!(
+                case(&document, "generated::dynamic::opaque")["direct"],
+                Value::Null
+            );
+            assert_eq!(
+                case(&document, "generated::dynamic::known")["direct"],
+                serde_json::json!([])
+            );
+            assert_eq!(
+                ctor_labels(&document),
+                set(&["base", "gen_scoped", "guest_gc", "guest_plain", "unused"])
+            );
+
+            // Hosted halves are companions, not constructor inputs.
+            let document = discover_and_compare(&executable, &dir, runtime, &["hosted::"]);
+            let input = retained(&document, "hosted_input", "hosted");
+            let halves: Vec<&Value> = document["retained"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|dep| dep["labels"]["fixture.ctor"] == "hosted_owner")
+                .collect();
+            assert_eq!(halves.len(), 2);
+            let (stub, owner) = if halves[0]["scope"] == "hosted_rpc" {
+                (halves[0], halves[1])
+            } else {
+                (halves[1], halves[0])
+            };
+            assert_eq!(stub["scope"], "hosted_rpc");
+            assert_eq!(owner["scope"], "hosted");
+            assert_eq!(
+                case(&document, "hosted::uses_stub")["direct"],
+                serde_json::json!([stub["id"]])
+            );
+            assert_eq!(stub["companions"], serde_json::json!([owner["id"]]));
+            assert_eq!(owner["companions"], serde_json::json!([stub["id"]]));
+            assert_eq!(stub["inputs"], serde_json::json!([input["id"]]));
+            assert_eq!(owner["inputs"], serde_json::json!([input["id"]]));
+
+            let document = discover_and_compare(&executable, &dir, runtime, &[]);
+            assert_eq!(document["cases"].as_array().unwrap().len(), 11);
+
+            // The same invocation produces byte-identical reports.
+            let first = dir.join("stable-1.json");
+            let second = dir.join("stable-2.json");
+            let throwaway = dir.join("stable-markers");
+            for path in [&first, &second] {
+                let output = run(
+                    &executable,
+                    &["--discover-to", path.to_str().unwrap(), "--include-ignored"],
+                    &throwaway,
+                );
+                assert!(output.status.success());
+            }
+            assert_eq!(
+                std::fs::read(&first).unwrap(),
+                std::fs::read(&second).unwrap()
+            );
+            let document: Value = serde_json::from_slice(&std::fs::read(&first).unwrap()).unwrap();
+            assert_eq!(document["selection"]["include_ignored"], true);
+
+            // Refusals leave no report behind and never replace one.
+            let output = run(
+                &executable,
+                &["--discover-to", first.to_str().unwrap(), "plain::"],
+                &throwaway,
+            );
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("already exists"));
+            assert_eq!(
+                std::fs::read(&first).unwrap(),
+                std::fs::read(&second).unwrap()
+            );
+
+            let output = Command::new(&executable)
+                .current_dir(&dir)
+                .args(["--discover-to", "relative.json"])
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(!dir.join("relative.json").exists());
+
+            let conflict = dir.join("conflict.json");
+            for flag in [
+                &["--list"][..],
+                &["--format", "json"],
+                &["--retry-failed", "1"],
+                &["--ignored"],
+            ] {
+                let mut args = vec!["--discover-to", conflict.to_str().unwrap()];
+                args.extend_from_slice(flag);
+                let output = run(&executable, &args, &throwaway);
+                assert!(
+                    !output.status.success(),
+                    "{flag:?} must conflict with --discover-to"
+                );
+                assert!(!conflict.exists());
+            }
+
+            let leftovers: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+                .collect();
+            assert!(
+                leftovers.is_empty(),
+                "temporary files left behind: {leftovers:?}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

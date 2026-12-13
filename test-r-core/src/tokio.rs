@@ -1,6 +1,6 @@
 use crate::args::{Arguments, TimeThreshold};
 use crate::bench::AsyncBencher;
-use crate::execution::{DepWireBytes, TestExecution, TestSuiteExecution};
+use crate::execution::{discovery, DepWireBytes, TestExecution, TestSuiteExecution};
 use crate::internal;
 use crate::internal::{
     generate_tests, get_ensure_time, CapturedOutput, CloneableCodec, FailureCause,
@@ -52,6 +52,14 @@ async fn async_test_runner() -> ExitCode {
     // returns the correct value for PerWorker dep constructors.
     if let Some(idx) = args.worker_index {
         crate::worker::set_worker_index(idx);
+    }
+    if let Some(destination) = &args.discover_to {
+        // See `sync::test_runner`: plan only, then exit.
+        if let Err(message) = discovery::check_destination(destination) {
+            return discovery::fail(&message);
+        }
+        let generated = generate_tests(&internal::REGISTERED_TEST_GENERATORS.lock().unwrap()).await;
+        return discovery::discover(destination, "tokio", &args, generated);
     }
     // Host-side output capture is installed PER retry attempt below
     // (after `finalize_for_execution`), mirroring the sync runner.

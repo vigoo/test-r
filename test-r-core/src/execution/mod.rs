@@ -1369,5 +1369,7 @@ impl SequentialExecutionLock {
     }
 }
 
+pub(crate) mod discovery;
+
 #[cfg(test)]
 mod tests;

@@ -3,6 +3,7 @@ use crate::output::TestRunnerOutput;
 use clap::{Parser, ValueEnum};
 use std::ffi::OsString;
 use std::num::NonZero;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -151,6 +152,20 @@ pub struct Arguments {
     /// the top-level parent leaves it unset and observes index `0`.
     #[arg(long = "worker-index", hide = true)]
     pub worker_index: Option<usize>,
+
+    /// Write the selected tests and the dependencies the planner retains for
+    /// them as `test-r-discovery` JSON to this new absolute PATH, then exit
+    /// without constructing dependencies or running tests. Test generators
+    /// still run, so only use this with a trusted test binary.
+    #[arg(
+        long = "discover-to",
+        value_name = "PATH",
+        conflicts_with_all = [
+            "list", "ignored", "logfile", "format", "quiet", "flaky_run",
+            "retry_failed", "ipc", "spawn_workers", "worker_index",
+        ]
+    )]
+    pub discover_to: Option<PathBuf>,
 }
 
 impl Arguments {
@@ -299,6 +314,9 @@ impl Arguments {
             result.push(OsString::from("--worker-index"));
             result.push(OsString::from(worker_index.to_string()));
         }
+
+        // `discover_to` is deliberately not forwarded: discovery exits before
+        // any worker process could be spawned.
 
         for filter in &self.filter {
             result.push(OsString::from(filter));

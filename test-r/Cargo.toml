@@ -33,6 +33,11 @@ name = "flaky_fixture"
 harness = false
 
 [[test]]
+name = "discovery_fixture"
+path = "tests/fixtures/discovery_fixture.rs"
+harness = false
+
+[[test]]
 name = "scheduler_fixture"
 path = "tests/fixtures/scheduler_fixture.rs"
 harness = false
