@@ -160,8 +160,8 @@ pub enum SerializableFailureKind {
 
 #[derive(Debug, BinaryCodec)]
 pub struct SerializableTestAttempt {
-    result: SerializableTestResult,
-    finish_marker: Option<String>,
+    pub result: SerializableTestResult,
+    pub finish_marker: Option<String>,
 }
 
 impl SerializableTestResult {

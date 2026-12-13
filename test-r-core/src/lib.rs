@@ -1,13 +1,29 @@
 pub mod args;
 pub mod bench;
+#[cfg(not(feature = "__internal-testing"))]
 mod execution;
+#[cfg(feature = "__internal-testing")]
+#[doc(hidden)]
+pub mod execution;
+#[cfg(not(feature = "__internal-testing"))]
 mod host_capture;
+#[cfg(feature = "__internal-testing")]
+#[doc(hidden)]
+pub mod host_capture;
 pub mod internal;
+#[cfg(not(feature = "__internal-testing"))]
 mod ipc;
+#[cfg(feature = "__internal-testing")]
+#[doc(hidden)]
+pub mod ipc;
 mod output;
 mod panic_hook;
 pub mod spawn;
+#[cfg(not(feature = "__internal-testing"))]
 mod stats;
+#[cfg(feature = "__internal-testing")]
+#[doc(hidden)]
+pub mod stats;
 #[cfg(feature = "tokio")]
 mod tokio;
 pub mod worker;

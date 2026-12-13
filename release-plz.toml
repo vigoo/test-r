@@ -15,6 +15,10 @@ name = "test-r-github"
 release = false
 
 [[package]]
+name = "test-r-tear"
+release = false
+
+[[package]]
 name = "test-r"
 changelog_update = true
 changelog_include = ["test-r-core", "test-r-macro"]

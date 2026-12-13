@@ -4,14 +4,29 @@ use clap::{Args, Parser, ValueEnum};
 use humansize::{BINARY, format_size};
 use selection::{Filters, Selection};
 
+#[cfg(not(feature = "__internal-testing"))]
 mod events;
+#[cfg(feature = "__internal-testing")]
+use cargo_test_r::events;
 mod exec;
+#[cfg(not(feature = "__internal-testing"))]
 mod inspect_events;
+#[cfg(feature = "__internal-testing")]
+use cargo_test_r::inspect_events;
 mod preparation;
+#[cfg(not(feature = "__internal-testing"))]
 mod run;
+#[cfg(feature = "__internal-testing")]
+use cargo_test_r::run;
+#[cfg(not(feature = "__internal-testing"))]
 mod selection;
+#[cfg(feature = "__internal-testing")]
+use cargo_test_r::selection;
 mod snapshot;
+#[cfg(not(feature = "__internal-testing"))]
 mod supervise;
+#[cfg(feature = "__internal-testing")]
+use cargo_test_r::supervise;
 
 #[derive(Parser, Debug, Clone)]
 #[allow(clippy::large_enum_variant)]

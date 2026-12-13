@@ -49,7 +49,7 @@ use crate::args::Arguments;
 
 /// A single record parsed from the host-capture spill file.
 ///
-/// `elapsed` is the offset from [`HostCapture::epoch`] at which the
+/// `elapsed` is the offset from `HostCapture::epoch` at which the
 /// line landed in the parent's redirected stdout/stderr pipe.
 /// `stream_tag` is currently always `0` ("mixed") because both fd 1
 /// and fd 2 are redirected to the same pipe; the field is kept so a
@@ -58,7 +58,7 @@ use crate::args::Arguments;
 /// `line` is the line bytes with the trailing `\n` (and any preceding
 /// `\r`) already stripped, decoded with [`String::from_utf8_lossy`].
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct HostLogRecord {
+pub struct HostLogRecord {
     pub elapsed: Duration,
     pub stream_tag: u8,
     pub line: String,
@@ -910,10 +910,10 @@ impl HostCapture {
 }
 
 /// Half-open per-test execution window expressed as elapsed-ns offsets
-/// from [`HostCapture::epoch`]. Used by the suite runners to attribute
+/// from `HostCapture::epoch`. Used by the suite runners to attribute
 /// host-log records to the test(s) whose window contained the record.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct HostWindow {
+pub struct HostWindow {
     pub start: Duration,
     pub end: Duration,
 }
@@ -943,7 +943,7 @@ impl HostWindow {
 /// marked as `Host`-origin, using `epoch + record.elapsed` as the
 /// `SystemTime` for ordering against the test's own stdout/stderr
 /// captures.
-pub(crate) fn record_to_capture(
+pub fn record_to_capture(
     epoch_wall: std::time::SystemTime,
     rec: &HostLogRecord,
 ) -> crate::internal::CapturedOutput {
@@ -963,11 +963,11 @@ pub(crate) fn record_to_capture(
 /// band is a follow-up step.
 ///
 /// `epoch_wall` must be the wall-clock timestamp pinned by
-/// [`HostCapture::epoch_wall`] at install time. Reconstructing it from
+/// `HostCapture::epoch_wall` at install time. Reconstructing it from
 /// `SystemTime::now()` and `Instant::elapsed()` at attribution time
 /// would drift if the wall clock jumped between install and finalize,
 /// so callers must pass the pinned value through.
-pub(crate) fn attribute_records_to_tests(
+pub fn attribute_records_to_tests(
     epoch_wall: std::time::SystemTime,
     records: &[HostLogRecord],
     windows: &[(usize, HostWindow)],

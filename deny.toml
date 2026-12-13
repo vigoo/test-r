@@ -3,7 +3,7 @@ targets = []
 all-features = false
 no-default-features = false
 
-exclude = ["test-r-github"]
+exclude = ["test-r-github", "test-r-tear"]
 
 [output]
 feature-depth = 1
