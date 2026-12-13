@@ -156,7 +156,7 @@ impl TestSuiteExecution {
     /// inputs resolve at the test's node and constructor inputs and
     /// companions at the constructor's node, using the nearest visible
     /// definition.
-    fn discovery_document(
+    pub fn discovery_document(
         &self,
         args: &Arguments,
         runtime: &str,

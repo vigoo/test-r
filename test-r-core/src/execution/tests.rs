@@ -2310,3 +2310,447 @@ fn hosted_rpc_in_process_transport_multiplexes_concurrent_calls_from_threads() {
         all.len()
     );
 }
+
+/// Regression test for the bug discovered by `tear-pbt`:
+///
+/// Module `a` defines `d1` (`Shared`, used by `a::t0`) and `d3` (`Shared`,
+/// used only as a constructor input to child dep `a::c::d1` (`Hosted`)).
+/// When `a::d3` is pre-populated via `provide_materialized_shared_value` and
+/// `a::c::d1` is then pre-populated via `provide_cloneable_value`:
+///   1. `provide_cloneable_value` clears `a::c::d1.dependencies` and runs
+///      `prune_unused_deps()`, removing `d3` from `a.dependencies`.
+///   2. Previously, `prune_unused_deps` left `d3` in `a.materialized_dependencies`
+///      and `is_materialized` only compared lengths (`1 == 1`), causing `a::d1`
+///      to never be constructed and `a::t0` to fail with a missing dep.
+#[test]
+fn pruning_prepopulated_shared_dep_does_not_skip_sibling_materialisation() {
+    let d1_calls = Arc::new(AtomicUsize::new(0));
+    let d3_calls = Arc::new(AtomicUsize::new(0));
+    let hosted_calls = Arc::new(AtomicUsize::new(0));
+
+    let make_shared = |name: &str, module: &str, tag: u64, counter: Arc<AtomicUsize>| {
+        let c = counter.clone();
+        RegisteredDependency {
+            name: name.to_string(),
+            crate_name: "tcrate".to_string(),
+            module_path: module.to_string(),
+            constructor: DependencyConstructor::Sync(Arc::new(move |_| {
+                c.fetch_add(1, Ordering::SeqCst);
+                Arc::new(tag) as Arc<dyn Any + Send + Sync>
+            })),
+            dependencies: Vec::new(),
+            scope: DepScope::Shared,
+            worker_fn: None,
+            cloneable_codec: None,
+            hosted_codec: None,
+            rpc_factory: None,
+            companions: Vec::new(),
+            labels: Vec::new(),
+        }
+    };
+
+    let hc = hosted_calls.clone();
+    let hosted_codec = CloneableCodec {
+        to_wire: Arc::new(|any: Arc<dyn Any + Send + Sync>| {
+            let v = any.downcast::<u64>().unwrap();
+            (*v).to_le_bytes().to_vec()
+        }),
+        from_wire_bytes: Arc::new(|bytes: &[u8]| {
+            let arr: [u8; 8] = bytes.try_into().unwrap();
+            Arc::new(u64::from_le_bytes(arr)) as Arc<dyn Any + Send + Sync>
+        }),
+    };
+    let hosted_dep = RegisteredDependency {
+        name: "d1".to_string(),
+        crate_name: "tcrate".to_string(),
+        module_path: "a::c".to_string(),
+        constructor: DependencyConstructor::Sync(Arc::new(move |view| {
+            hc.fetch_add(1, Ordering::SeqCst);
+            assert!(view.get("d3").is_some(), "hosted dep needs parent d3");
+            Arc::new(99_u64) as Arc<dyn Any + Send + Sync>
+        })),
+        dependencies: vec!["d3".to_string()],
+        scope: DepScope::Hosted,
+        worker_fn: Some(crate::internal::WorkerReconstructor::Sync(Arc::new(
+            |wire_payload, _deps| wire_payload,
+        ))),
+        cloneable_codec: None,
+        hosted_codec: Some(hosted_codec),
+        rpc_factory: None,
+        companions: Vec::new(),
+        labels: Vec::new(),
+    };
+
+    let deps = vec![
+        make_shared("d1", "a", 11, d1_calls.clone()),
+        make_shared("d3", "a", 33, d3_calls.clone()),
+        hosted_dep,
+    ];
+    let tests = vec![
+        registered_test_in_module("t0", "a", vec!["d1".to_string()]),
+        registered_test_in_module("t1", "a::c", vec!["d1".to_string()]),
+    ];
+
+    let (mut exec, _) = TestSuiteExecution::construct(&Arguments::default(), &deps, &tests, &[]);
+    let parent = exec.collect_parent_shared_dependencies_sync();
+    assert_eq!(d1_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(d3_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(hosted_calls.load(Ordering::SeqCst), 1);
+
+    // Order 1: pre-populate parent Shared first, then Hosted (triggers pruning of d3
+    // while d3 is already in `materialized_dependencies`).
+    for (dep_id, val) in &parent.parent_constructed_shared_values {
+        assert!(exec.provide_materialized_shared_value(dep_id, val.clone()));
+    }
+    for (dep_id, bytes) in &parent.hosted_descriptor_bytes {
+        let arr: [u8; 8] = bytes.as_slice().try_into().unwrap();
+        assert!(exec.provide_cloneable_value(dep_id, Arc::new(u64::from_le_bytes(arr))));
+    }
+    assert!(
+        !exec.contains_dependency("tcrate::a::d3"),
+        "constructor-only d3 must be pruned once a::c::d1 becomes a leaf"
+    );
+
+    let mut observed = HashMap::new();
+    while let Some(te) = exec.pick_next_sync(None) {
+        let val = *te
+            .deps
+            .get("d1")
+            .unwrap_or_else(|| panic!("test {} missing dep d1", te.test.fully_qualified_name()))
+            .downcast::<u64>()
+            .unwrap();
+        observed.insert(te.test.fully_qualified_name(), val);
+    }
+
+    assert_eq!(observed.get("tcrate::a::t0"), Some(&11));
+    assert_eq!(observed.get("tcrate::a::c::t1"), Some(&99));
+    assert_eq!(d1_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(d3_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(hosted_calls.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "tokio")]
+#[test]
+fn pruning_prepopulated_shared_dep_does_not_skip_sibling_materialisation_async() {
+    let rt = ::tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let d1_calls = Arc::new(AtomicUsize::new(0));
+        let d3_calls = Arc::new(AtomicUsize::new(0));
+        let hosted_calls = Arc::new(AtomicUsize::new(0));
+
+        let make_shared = |name: &str, module: &str, tag: u64, counter: Arc<AtomicUsize>| {
+            let c = counter.clone();
+            RegisteredDependency {
+                name: name.to_string(),
+                crate_name: "tcrate".to_string(),
+                module_path: module.to_string(),
+                constructor: DependencyConstructor::Sync(Arc::new(move |_| {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Arc::new(tag) as Arc<dyn Any + Send + Sync>
+                })),
+                dependencies: Vec::new(),
+                scope: DepScope::Shared,
+                worker_fn: None,
+                cloneable_codec: None,
+                hosted_codec: None,
+                rpc_factory: None,
+                companions: Vec::new(),
+                labels: Vec::new(),
+            }
+        };
+
+        let hc = hosted_calls.clone();
+        let hosted_codec = CloneableCodec {
+            to_wire: Arc::new(|any: Arc<dyn Any + Send + Sync>| {
+                let v = any.downcast::<u64>().unwrap();
+                (*v).to_le_bytes().to_vec()
+            }),
+            from_wire_bytes: Arc::new(|bytes: &[u8]| {
+                let arr: [u8; 8] = bytes.try_into().unwrap();
+                Arc::new(u64::from_le_bytes(arr)) as Arc<dyn Any + Send + Sync>
+            }),
+        };
+        let hosted_dep = RegisteredDependency {
+            name: "d1".to_string(),
+            crate_name: "tcrate".to_string(),
+            module_path: "a::c".to_string(),
+            constructor: DependencyConstructor::Sync(Arc::new(move |view| {
+                hc.fetch_add(1, Ordering::SeqCst);
+                assert!(view.get("d3").is_some(), "hosted dep needs parent d3");
+                Arc::new(99_u64) as Arc<dyn Any + Send + Sync>
+            })),
+            dependencies: vec!["d3".to_string()],
+            scope: DepScope::Hosted,
+            worker_fn: Some(crate::internal::WorkerReconstructor::Sync(Arc::new(
+                |wire_payload, _deps| wire_payload,
+            ))),
+            cloneable_codec: None,
+            hosted_codec: Some(hosted_codec),
+            rpc_factory: None,
+            companions: Vec::new(),
+            labels: Vec::new(),
+        };
+
+        let deps = vec![
+            make_shared("d1", "a", 11, d1_calls.clone()),
+            make_shared("d3", "a", 33, d3_calls.clone()),
+            hosted_dep,
+        ];
+        let tests = vec![
+            registered_test_in_module("t0", "a", vec!["d1".to_string()]),
+            registered_test_in_module("t1", "a::c", vec!["d1".to_string()]),
+        ];
+
+        let (mut exec, _) =
+            TestSuiteExecution::construct(&Arguments::default(), &deps, &tests, &[]);
+        let parent = exec.collect_parent_shared_dependencies_async().await;
+
+        // Order 2 (matches `sync.rs` / `tokio.rs`): Hosted applied first (pruning d3),
+        // then parent Shared values checked (d3 is already pruned, so `!applied`).
+        for (dep_id, bytes) in &parent.hosted_descriptor_bytes {
+            let arr: [u8; 8] = bytes.as_slice().try_into().unwrap();
+            assert!(exec.provide_cloneable_value(dep_id, Arc::new(u64::from_le_bytes(arr))));
+        }
+        for (dep_id, val) in &parent.parent_constructed_shared_values {
+            assert!(
+                !exec.provide_materialized_shared_value(dep_id, val.clone()),
+                "constructor-only {dep_id} must already be pruned"
+            );
+        }
+
+        let mut observed = HashMap::new();
+        while let Some(te) = exec.pick_next(None).await {
+            let val = *te
+                .deps
+                .get("d1")
+                .unwrap_or_else(|| panic!("test {} missing dep d1", te.test.fully_qualified_name()))
+                .downcast::<u64>()
+                .unwrap();
+            observed.insert(te.test.fully_qualified_name(), val);
+        }
+
+        assert_eq!(observed.get("tcrate::a::t0"), Some(&11));
+        assert_eq!(observed.get("tcrate::a::c::t1"), Some(&99));
+        assert_eq!(d1_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(d3_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hosted_calls.load(Ordering::SeqCst), 1);
+
+        // Order 1 under tokio: Shared pre-populated before Hosted (stale-entry bug case).
+        let d1_calls_2 = Arc::new(AtomicUsize::new(0));
+        let d3_calls_2 = Arc::new(AtomicUsize::new(0));
+        let hosted_calls_2 = Arc::new(AtomicUsize::new(0));
+        let hc2 = hosted_calls_2.clone();
+        let hosted_codec_2 = CloneableCodec {
+            to_wire: Arc::new(|any: Arc<dyn Any + Send + Sync>| {
+                let v = any.downcast::<u64>().unwrap();
+                (*v).to_le_bytes().to_vec()
+            }),
+            from_wire_bytes: Arc::new(|bytes: &[u8]| {
+                let arr: [u8; 8] = bytes.try_into().unwrap();
+                Arc::new(u64::from_le_bytes(arr)) as Arc<dyn Any + Send + Sync>
+            }),
+        };
+        let deps_2 = vec![
+            make_shared("d1", "a", 11, d1_calls_2.clone()),
+            make_shared("d3", "a", 33, d3_calls_2.clone()),
+            RegisteredDependency {
+                name: "d1".to_string(),
+                crate_name: "tcrate".to_string(),
+                module_path: "a::c".to_string(),
+                constructor: DependencyConstructor::Sync(Arc::new(move |view| {
+                    hc2.fetch_add(1, Ordering::SeqCst);
+                    assert!(view.get("d3").is_some());
+                    Arc::new(99_u64) as Arc<dyn Any + Send + Sync>
+                })),
+                dependencies: vec!["d3".to_string()],
+                scope: DepScope::Hosted,
+                worker_fn: Some(crate::internal::WorkerReconstructor::Sync(Arc::new(
+                    |wire_payload, _deps| wire_payload,
+                ))),
+                cloneable_codec: None,
+                hosted_codec: Some(hosted_codec_2),
+                rpc_factory: None,
+                companions: Vec::new(),
+                labels: Vec::new(),
+            },
+        ];
+        let (mut exec_2, _) =
+            TestSuiteExecution::construct(&Arguments::default(), &deps_2, &tests, &[]);
+        let parent_2 = exec_2.collect_parent_shared_dependencies_async().await;
+        for (dep_id, val) in &parent_2.parent_constructed_shared_values {
+            assert!(exec_2.provide_materialized_shared_value(dep_id, val.clone()));
+        }
+        for (dep_id, bytes) in &parent_2.hosted_descriptor_bytes {
+            let arr: [u8; 8] = bytes.as_slice().try_into().unwrap();
+            assert!(exec_2.provide_cloneable_value(dep_id, Arc::new(u64::from_le_bytes(arr))));
+        }
+        let mut observed_2 = HashMap::new();
+        while let Some(te) = exec_2.pick_next(None).await {
+            let val = *te
+                .deps
+                .get("d1")
+                .unwrap_or_else(|| panic!("test {} missing dep d1", te.test.fully_qualified_name()))
+                .downcast::<u64>()
+                .unwrap();
+            observed_2.insert(te.test.fully_qualified_name(), val);
+        }
+        assert_eq!(observed_2.get("tcrate::a::t0"), Some(&11));
+        assert_eq!(observed_2.get("tcrate::a::c::t1"), Some(&99));
+        assert_eq!(d1_calls_2.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// Regression test for Round-1 review Finding #1:
+/// Upstream `Hosted` dep `h1` is only a constructor input to downstream `Hosted` dep `h2`.
+/// `mark_parent_provided_leaves_and_prune` must prune `h1` up front before any
+/// descriptor reconstruction runs, regardless of topological emission order.
+#[test]
+fn pre_pruning_parent_leaves_drops_upstream_constructor_only_hosted_dep() {
+    let make_hosted = |name: &str, dep_edges: Vec<String>, tag: u64| {
+        let codec = CloneableCodec {
+            to_wire: Arc::new(|any: Arc<dyn Any + Send + Sync>| {
+                let v = any.downcast::<u64>().unwrap();
+                (*v).to_le_bytes().to_vec()
+            }),
+            from_wire_bytes: Arc::new(|bytes: &[u8]| {
+                let arr: [u8; 8] = bytes.try_into().unwrap();
+                Arc::new(u64::from_le_bytes(arr)) as Arc<dyn Any + Send + Sync>
+            }),
+        };
+        RegisteredDependency {
+            name: name.to_string(),
+            crate_name: "tcrate".to_string(),
+            module_path: String::new(),
+            constructor: DependencyConstructor::Sync(Arc::new(move |_| {
+                Arc::new(tag) as Arc<dyn Any + Send + Sync>
+            })),
+            dependencies: dep_edges,
+            scope: DepScope::Hosted,
+            worker_fn: Some(crate::internal::WorkerReconstructor::Sync(Arc::new(
+                |wire_payload, _deps| wire_payload,
+            ))),
+            cloneable_codec: None,
+            hosted_codec: Some(codec),
+            rpc_factory: None,
+            companions: Vec::new(),
+            labels: Vec::new(),
+        }
+    };
+
+    let deps = vec![
+        make_hosted("h1", vec![], 1),
+        make_hosted("h2", vec!["h1".to_string()], 2),
+    ];
+    let tests = vec![registered_test("t0", vec!["h2".to_string()])];
+    let (mut exec, _) = TestSuiteExecution::construct(&Arguments::default(), &deps, &tests, &[]);
+    let parent = exec.collect_parent_shared_dependencies_sync();
+
+    let leaf_ids: HashSet<String> = parent
+        .hosted_descriptor_bytes
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    exec.mark_parent_provided_leaves_and_prune(&leaf_ids);
+
+    assert!(
+        !exec.contains_dependency("tcrate::h1"),
+        "constructor-only upstream Hosted dep h1 must be pruned up front"
+    );
+    assert!(
+        exec.contains_dependency("tcrate::h2"),
+        "directly used downstream Hosted dep h2 must be retained"
+    );
+}
+
+/// Regression test for `worker = both(T)` (`companions`) under `mark_parent_provided_leaves_and_prune`:
+/// 1. When a test uses only the `HostedRpc` stub half of a companion pair, pre-pruning
+///    must retain BOTH the `Hosted` half and the `HostedRpc` half.
+/// 2. When a companion pair is ONLY a constructor input to a downstream `Hosted` dep,
+///    pre-pruning must drop BOTH halves together.
+#[test]
+fn pre_pruning_preserves_direct_companions_and_drops_constructor_only_companions() {
+    let make_dep = |name: &str, scope: DepScope, deps: Vec<String>, companions: Vec<String>| {
+        RegisteredDependency {
+            name: name.to_string(),
+            crate_name: "tcrate".to_string(),
+            module_path: String::new(),
+            constructor: DependencyConstructor::Sync(Arc::new(|_| {
+                Arc::new(0_u64) as Arc<dyn Any + Send + Sync>
+            })),
+            dependencies: deps,
+            scope,
+            worker_fn: None,
+            cloneable_codec: None,
+            hosted_codec: None,
+            rpc_factory: None,
+            companions,
+            labels: Vec::new(),
+        }
+    };
+
+    // Case 1: test uses only `pair_rpc`; companion `pair_hosted` must stay retained.
+    let deps_1 = vec![
+        make_dep(
+            "pair_hosted",
+            DepScope::Hosted,
+            vec![],
+            vec!["pair_rpc".to_string()],
+        ),
+        make_dep(
+            "pair_rpc",
+            DepScope::HostedRpc,
+            vec![],
+            vec!["pair_hosted".to_string()],
+        ),
+    ];
+    let tests_1 = vec![registered_test("t0", vec!["pair_rpc".to_string()])];
+    let (mut exec_1, _) =
+        TestSuiteExecution::construct(&Arguments::default(), &deps_1, &tests_1, &[]);
+    let leaves_1: HashSet<String> = [
+        "tcrate::pair_hosted".to_string(),
+        "tcrate::pair_rpc".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    exec_1.mark_parent_provided_leaves_and_prune(&leaves_1);
+    assert!(exec_1.contains_dependency("tcrate::pair_hosted"));
+    assert!(exec_1.contains_dependency("tcrate::pair_rpc"));
+
+    // Case 2: companion pair is only a constructor input to downstream `outer_hosted`.
+    let deps_2 = vec![
+        make_dep(
+            "pair_hosted",
+            DepScope::Hosted,
+            vec![],
+            vec!["pair_rpc".to_string()],
+        ),
+        make_dep(
+            "pair_rpc",
+            DepScope::HostedRpc,
+            vec![],
+            vec!["pair_hosted".to_string()],
+        ),
+        make_dep(
+            "outer_hosted",
+            DepScope::Hosted,
+            vec!["pair_hosted".to_string()],
+            vec![],
+        ),
+    ];
+    let tests_2 = vec![registered_test("t0", vec!["outer_hosted".to_string()])];
+    let (mut exec_2, _) =
+        TestSuiteExecution::construct(&Arguments::default(), &deps_2, &tests_2, &[]);
+    let leaves_2: HashSet<String> = [
+        "tcrate::pair_hosted".to_string(),
+        "tcrate::pair_rpc".to_string(),
+        "tcrate::outer_hosted".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    exec_2.mark_parent_provided_leaves_and_prune(&leaves_2);
+    assert!(!exec_2.contains_dependency("tcrate::pair_hosted"));
+    assert!(!exec_2.contains_dependency("tcrate::pair_rpc"));
+    assert!(exec_2.contains_dependency("tcrate::outer_hosted"));
+}

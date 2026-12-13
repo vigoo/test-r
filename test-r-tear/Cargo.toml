@@ -1,0 +1,18 @@
+[package]
+name = "test-r-tear"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+camino = "1.2"
+cargo-test-r = { path = "../cargo-test-r", features = ["__internal-testing"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "75c3f47dec1b02584140ee106148832420140ce3" }
+tempfile = "3"
+test-r-core = { path = "../test-r-core", features = ["tokio", "__internal-testing"] }
+tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "75c3f47dec1b02584140ee106148832420140ce3" }

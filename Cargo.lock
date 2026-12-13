@@ -1611,6 +1611,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=75c3f47dec1b02584140ee106148832420140ce3#75c3f47dec1b02584140ee106148832420140ce3"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=75c3f47dec1b02584140ee106148832420140ce3#75c3f47dec1b02584140ee106148832420140ce3"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=75c3f47dec1b02584140ee106148832420140ce3#75c3f47dec1b02584140ee106148832420140ce3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=75c3f47dec1b02584140ee106148832420140ce3#75c3f47dec1b02584140ee106148832420140ce3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=75c3f47dec1b02584140ee106148832420140ce3#75c3f47dec1b02584140ee106148832420140ce3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1700,6 +1749,21 @@ dependencies = [
  "rand",
  "syn 2.0.119",
  "test-r-core",
+]
+
+[[package]]
+name = "test-r-tear"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "cargo-test-r",
+ "serde",
+ "serde_json",
+ "tear-host",
+ "tear-pbt",
+ "tempfile",
+ "test-r-core",
+ "tokio",
 ]
 
 [[package]]

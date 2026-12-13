@@ -6,5 +6,7 @@ members = [
     "test-r",
     "example",
     "example-tokio",
-    "github", "cargo-test-r",
+    "github",
+    "cargo-test-r",
+    "test-r-tear",
 ]

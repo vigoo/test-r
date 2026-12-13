@@ -49,3 +49,5 @@ pretty_assertions = "1"
 default = ["tokio", "anyhow"]
 tokio = ["dep:tokio", "interprocess/tokio"]
 anyhow = ["dep:anyhow"]
+# Internal-only testing hook exposing private runtime modules to workspace test crates.
+__internal-testing = []

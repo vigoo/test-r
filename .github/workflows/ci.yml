@@ -56,6 +56,7 @@ jobs:
     - run: cargo clippy --no-deps --all-targets -- -Dwarnings
     - run: cargo fmt --all -- --check
     - run: cargo deny check
+    - run: cargo test -p test-r-tear
   deploy-book:
     name: Deploy book
     runs-on: ubuntu-latest

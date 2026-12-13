@@ -48,7 +48,8 @@ fn main() {
                 )
                 .add_step(Cargo::new("clippy").args("--no-deps --all-targets -- -Dwarnings"))
                 .add_step(Cargo::new("fmt").args("--all -- --check"))
-                .add_step(Cargo::new("deny").args("check")),
+                .add_step(Cargo::new("deny").args("check"))
+                .add_step(Cargo::new("test").args("-p test-r-tear")),
         )
         .add_job(
             "deploy-book",
