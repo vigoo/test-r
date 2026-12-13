@@ -105,7 +105,7 @@ struct ParentConstructionPlan {
     children: Vec<ParentConstructionPlan>,
 }
 
-pub(crate) struct TestSuiteExecution {
+pub struct TestSuiteExecution {
     crate_and_module: String,
     dependencies: Vec<RegisteredDependency>,
     tests: Vec<RegisteredTest>,
@@ -203,6 +203,16 @@ impl TestSuiteExecution {
     #[allow(dead_code)]
     pub fn has_dependencies(&self) -> bool {
         !self.dependencies.is_empty() || self.inner.iter().any(|inner| inner.has_dependencies())
+    }
+
+    /// Returns `true` if any node in this subtree currently retains a
+    /// dependency with the given fully-qualified id (`{crate}::{module}::{name}`).
+    pub fn contains_dependency(&self, dep_id: &str) -> bool {
+        self.dependencies.iter().any(|d| d.qualified_id() == dep_id)
+            || self
+                .inner
+                .iter()
+                .any(|inner| inner.contains_dependency(dep_id))
     }
 
     /// Returns true if any dependency in this subtree uses `DepScope::Shared`
@@ -549,7 +559,35 @@ impl TestSuiteExecution {
             .cloneable_wire_bytes
     }
 
-    /// Worker-side counterpart to [`Self::collect_cloneable_wire_bytes_sync`]:
+    /// Marks every dependency whose `qualified_id()` is in `leaf_dep_ids` as a
+    /// leaf (clearing its `dependencies` list) and prunes any dependencies that
+    /// are no longer reachable from selected tests.
+    ///
+    /// Calling this once before installing pre-populated parent values ensures
+    /// upstream constructor-only dependencies (including `Hosted -> Hosted`,
+    /// `Hosted -> HostedRpc`, and `Cloneable -> Hosted` chains) are pruned up
+    /// front regardless of installation order, preventing spurious
+    /// `from_descriptor` reconstructions and redundant IPC wire transfers.
+    pub fn mark_parent_provided_leaves_and_prune(&mut self, leaf_dep_ids: &HashSet<String>) {
+        if leaf_dep_ids.is_empty() {
+            return;
+        }
+        self.clear_dependencies_for_ids(leaf_dep_ids);
+        self.prune_unused_deps();
+    }
+
+    fn clear_dependencies_for_ids(&mut self, leaf_dep_ids: &HashSet<String>) {
+        for dep in &mut self.dependencies {
+            if leaf_dep_ids.contains(&dep.qualified_id()) {
+                dep.dependencies.clear();
+            }
+        }
+        for inner in &mut self.inner {
+            inner.clear_dependencies_for_ids(leaf_dep_ids);
+        }
+    }
+
+    /// Worker-side counterpart to [`Self::collect_parent_shared_dependencies_sync`]:
     /// pre-populates the Cloneable dep value at the node where the dep is
     /// registered, so the upcoming `materialize_deps_sync` call uses the
     /// provided value instead of running the original constructor. The lookup
@@ -603,12 +641,12 @@ impl TestSuiteExecution {
     /// test thread reuses the parent's value instead of re-running the
     /// constructor in `materialize_deps_*`.
     ///
-    /// Unlike [`Self::provide_cloneable_value`], this does **not** clear the
-    /// dep's own `dependencies` list — for `Shared`/`PerWorker` the value
-    /// was produced by the registered constructor (not a wire-bytes
-    /// round-trip), so its declared inputs remain semantically meaningful
-    /// for the rest of the dep graph. Construction is skipped purely
-    /// because `materialized_dependencies` already contains the value.
+    /// Unlike [`Self::provide_cloneable_value`], this method itself does not
+    /// re-run `prune_unused_deps`; in no-spawn-workers mode the runner calls
+    /// [`Self::mark_parent_provided_leaves_and_prune`] up front (including
+    /// parent-constructed `Shared`/`PerWorker` deps) so constructor-only inputs
+    /// are pruned before any handles are reconstructed. Construction is skipped
+    /// purely because `materialized_dependencies` already contains the value.
     ///
     /// Returns `true` if a matching dep was found in any node of the subtree.
     pub fn provide_materialized_shared_value(
@@ -987,7 +1025,10 @@ impl TestSuiteExecution {
 
     fn is_materialized(&self) -> bool {
         self.skip_creating_dependencies
-            || self.materialized_dependencies.len() == self.dependencies.len()
+            || self
+                .dependencies
+                .iter()
+                .all(|d| self.materialized_dependencies.contains_key(&d.name))
     }
 
     #[cfg(feature = "tokio")]
@@ -1223,6 +1264,8 @@ impl TestSuiteExecution {
 
         // Prune
         self.dependencies.retain(|d| keep_local.contains(&d.name));
+        self.materialized_dependencies
+            .retain(|name, _| keep_local.contains(name));
 
         Some(needed_from_parent)
     }

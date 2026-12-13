@@ -137,9 +137,9 @@ async fn async_test_runner() -> ExitCode {
                     parent_constructed_shared_values: Vec::new(),
                 }
             };
-            let cloneable_wire_bytes = parent_shared.cloneable_wire_bytes;
+            let mut cloneable_wire_bytes = parent_shared.cloneable_wire_bytes;
             let cloneable_local_values = parent_shared.cloneable_local_values;
-            let hosted_descriptor_bytes = parent_shared.hosted_descriptor_bytes;
+            let mut hosted_descriptor_bytes = parent_shared.hosted_descriptor_bytes;
             let _hosted_owners = parent_shared.hosted_owners;
             let hosted_rpc_owner_cells: HashMap<String, Arc<HostedRpcOwnerCell>> =
                 parent_shared.hosted_rpc_owner_cells.into_iter().collect();
@@ -183,6 +183,34 @@ async fn async_test_runner() -> ExitCode {
                         }
                     })
                     .collect();
+            // Pre-prune constructor-only upstream deps before either local
+            // pre-population or IPC wire shipping, so every parent-provided
+            // dep is treated as a leaf up front regardless of order.
+            if is_top_level_parent {
+                let mut leaf_ids: std::collections::HashSet<String> = cloneable_wire_bytes
+                    .iter()
+                    .map(|(id, _)| id.clone())
+                    .chain(hosted_descriptor_bytes.iter().map(|(id, _)| id.clone()))
+                    .chain(
+                        hosted_rpc_owner_cells
+                            .keys()
+                            .filter(|id| rpc_factories.contains_key(*id))
+                            .cloned(),
+                    )
+                    .collect();
+                if !args.spawn_workers {
+                    leaf_ids.extend(
+                        parent_constructed_shared_values
+                            .iter()
+                            .map(|(id, _)| id.clone()),
+                    );
+                }
+                execution.mark_parent_provided_leaves_and_prune(&leaf_ids);
+                if args.spawn_workers {
+                    cloneable_wire_bytes.retain(|(id, _)| execution.contains_dependency(id));
+                    hosted_descriptor_bytes.retain(|(id, _)| execution.contains_dependency(id));
+                }
+            }
             // Mode-consistent Cloneable semantics for the no-spawn-workers
             // path (e.g. `--nocapture`): reuse the parent-constructed value
             // directly instead of re-running the user constructor in
@@ -646,6 +674,15 @@ async fn apply_provided_wire_bytes(
         panic!("{source_command} referenced unknown wire-shipped dep '{dep_id}'")
     });
 
+    // A Cloneable/Hosted dep can be collected on the parent solely as a
+    // constructor input to another parent-materialised dep. Once that
+    // consumer is installed as a leaf, `prune_unused_deps` drops this dep
+    // from the worker execution tree; skip reconstructing a handle nobody
+    // in this worker references.
+    if !execution.lock().await.contains_dependency(dep_id) {
+        return;
+    }
+
     let wire_payload = (codec.from_wire_bytes)(wire_bytes);
     let empty_deps: Arc<dyn internal::DependencyView + Send + Sync> =
         Arc::new(HashMap::<String, Arc<dyn Any + Send + Sync>>::new());
@@ -681,6 +718,9 @@ fn apply_cloneable_values_locally(
     cloneable_local_values: &[(String, Arc<dyn Any + Send + Sync>)],
 ) {
     for (dep_id, value) in cloneable_local_values {
+        if !execution.contains_dependency(dep_id) {
+            continue;
+        }
         let applied = execution.provide_cloneable_value(dep_id, value.clone());
         assert!(
             applied,
@@ -699,6 +739,9 @@ fn apply_parent_constructed_shared_values_locally(
     values: &[(String, Arc<dyn Any + Send + Sync>)],
 ) {
     for (dep_id, value) in values {
+        if !execution.contains_dependency(dep_id) {
+            continue;
+        }
         let applied = execution.provide_materialized_shared_value(dep_id, value.clone());
         assert!(
             applied,
@@ -728,6 +771,11 @@ async fn apply_hosted_descriptors_locally(
         let (codec, worker_fn) = wire_codecs.get(dep_id).unwrap_or_else(|| {
             panic!("Hosted dep '{dep_id}' missing codec/worker_fn for local handle reconstruction")
         });
+        // Skip reconstructing a handle if this Hosted dep was only a parent
+        // constructor input to another dep that has already been pruned to a leaf.
+        if !execution.contains_dependency(dep_id) {
+            continue;
+        }
         let wire_payload = (codec.from_wire_bytes)(wire_bytes);
         let empty_deps: Arc<dyn internal::DependencyView + Send + Sync> =
             Arc::new(HashMap::<String, Arc<dyn Any + Send + Sync>>::new());
@@ -1467,23 +1515,18 @@ fn install_local_hosted_rpc_stubs(
     let transport: Arc<dyn HostedRpcTransport> =
         Arc::new(InProcessHostedRpcTransport::new(owner_cells.clone()));
     for (dep_id, factory) in rpc_factories.iter() {
-        if !owner_cells.contains_key(dep_id) {
-            // No owner cell materialised for this dep (e.g. registered
-            // globally but not pulled into the current filter). Skip so
-            // we don't install a stub nothing routes.
+        if !owner_cells.contains_key(dep_id) || !execution.contains_dependency(dep_id) {
+            // Skip deps with no owner cell or pruned as constructor-only
+            // inputs to another parent-provided leaf dep.
             continue;
         }
         let channel = HostedRpcChannel::new(dep_id.clone(), transport.clone());
         let stub = (factory.build_stub)(channel);
         let applied = execution.provide_cloneable_value(dep_id, stub);
-        if !applied {
-            // The owner cell can be materialised solely because another
-            // parent-side Cloneable/Hosted/HostedRpc dependency needs this
-            // HostedRpc dep as a constructor input. In that case the stub is
-            // intentionally not present in the worker execution tree; there is
-            // nothing to pre-populate for no-spawn test execution.
-            continue;
-        }
+        assert!(
+            applied,
+            "HostedRpc dep '{dep_id}' could not be pre-populated locally"
+        );
     }
 }
 
@@ -1499,13 +1542,19 @@ async fn install_worker_subprocess_hosted_rpc_stubs(
     let transport: Arc<dyn HostedRpcTransport> =
         Arc::new(IpcHostedRpcTransport::new(connection_arc));
     for (dep_id, factory) in rpc_factories.iter() {
+        if !execution.lock().await.contains_dependency(dep_id) {
+            // Not every binary that registers a HostedRpc dep will use it; if
+            // the current execution tree doesn't reference it, skip building a stub.
+            continue;
+        }
         let channel = HostedRpcChannel::new(dep_id.clone(), transport.clone());
         let stub = (factory.build_stub)(channel);
         let mut execution = execution.lock().await;
         let applied = execution.provide_cloneable_value(dep_id, stub);
-        // Not every binary registers a HostedRpc dep that the current
-        // execution actually uses; if so, just move on.
-        let _ = applied;
+        assert!(
+            applied,
+            "HostedRpc dep '{dep_id}' could not be pre-populated in worker"
+        );
     }
 }
 
